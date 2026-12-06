@@ -1,4 +1,4 @@
-name: Embedded AI Code Review
+name: Universal C/C++ AI Code Review
 
 on:
   pull_request:
@@ -11,6 +11,8 @@ on:
       - '**.hpp'
       - '**/CMakeLists.txt'
       - '**/Kconfig*'
+      - '**.cmake'
+      - '.ai-review-rules.md'
 
 permissions:
   contents: read
@@ -32,36 +34,71 @@ jobs:
         run: |
           git diff origin/${{ github.base_ref }}...HEAD \
             --unified=5 \
-            -- '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' '*CMakeLists.txt' '*Kconfig*' > pr.diff
+            -- '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' '*CMakeLists.txt' '*Kconfig*' '*.cmake' > pr.diff
 
-          head -c 60000 pr.diff > pr_trimmed.diff
+          MAX_BYTES=60000
+          ACTUAL_BYTES=$(wc -c < pr.diff)
+
+          if [ "$ACTUAL_BYTES" -gt "$MAX_BYTES" ]; then
+            head -c "$MAX_BYTES" pr.diff > pr_trimmed.diff
+            printf "\n\n... [DIFF TRUNCATED AT %s BYTES OF %s] ...\n" "$MAX_BYTES" "$ACTUAL_BYTES" >> pr_trimmed.diff
+          else
+            cp pr.diff pr_trimmed.diff
+          fi
 
       - name: Run Gemini Code Review
         if: steps.diff.outcome == 'success'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           if [ ! -s pr_trimmed.diff ]; then
             echo "Diff is empty, skipping review."
             exit 0
           fi
 
-          SYSTEM_PROMPT="Ты Principal Embedded C/C++ Systems Architect. Проведи жесткое, предметное ревью git diff для проекта распознавания голоса на микроконтроллере (FreeRTOS, I2S/DMA, DSP/аудио-пайплайн).
-          Не пиши воду и похвалу. Фокусируйся строго на проблемах и рисках:
-          1. Concurrency & ISR safety: блокировки в ISR/DMA-коллбэках, гонки данных (race conditions), отсутствие volatile/атомиков/критических секций, некорректные вызовы FreeRTOS API (FromISR).
-          2. Memory & Real-time: динамическая аллокация (malloc/new) в критическом пути аудио, риск переполнения стека задач FreeRTOS, выход за границы кольцевых/DMA буферов, выравнивание памяти.
-          3. Hardware & Audio pipeline: потери сэмплов I2S, ошибки работы с периферией, тайминги, блокирующие задержки (vTaskDelay) там, где нужны нотификации или очереди.
-          4. Architecture & Maintainability: связность HAL и логики распознавания, обработка кодов возврата, краевые случаи.
+          BASE_PROMPT=$(cat << 'EOF'
+          Ты Principal C/C++ & Embedded Systems Architect. Проведи предметное, прагматичное ревью git diff.
+          Без воды, похвалы и общих лекций.
+
+          Сначала определи характер изменений по заголовку PR, описанию и самим файлам:
+          - Если это initial commit / скелет проекта / заглушки (scaffold): НЕ требуй реализации будущей бизнес-логики и не ругайся на пустые заготовки/заголовки. Проверяй только ошибки сборки (несоответствие файлов в CMakeLists.txt, отсутствующие зависимости), структуру и корректность стартовой конфигурации.
+          - Если diff помечен как [DIFF TRUNCATED]: учитывай, что часть файлов могла не попасть в контекст, не заявляй категорично об отсутствии файла, если он мог остаться за пределами обрезки.
+
+          Проверяй строго то, что применимо к коду в diff:
+          1. Build & Configuration (CMake, Kconfig, SDK): несоответствие исходников в CMakeLists.txt реальным файлам, ошибки линковки, конфликты C/C++ (отсутствие extern "C" на стыках), некорректные флаги/зависимости компонентов.
+          2. Memory & Undefined Behavior: утечки памяти и ресурсов (RAII, дескрипторы, сокеты, мьютексы), выход за границы буферов, dangling pointers/references, неинициализированные переменные, ошибки выравнивания и strict aliasing.
+          3. Concurrency & Real-Time (если есть потоки, RTOS или ISR): гонки данных (data races), deadlocks, блокировки или тяжёлые вызовы внутри ISR/критических секций, некорректный выбор примитивов синхронизации или FreeRTOS API (FromISR).
+          4. Error Handling & Edge Cases: игнорирование кодов возврата, необработанные таймауты, переполнения целых чисел, небезопасные приведения типов.
+          5. Architecture & Maintainability: жёсткая связность (tight coupling), нарушение границ модулей, дублирование логики.
+
           Формат ответа (Markdown):
-          - Критичные баги / риски (если есть — с указанием файла и конкретной строки/участка кода).
-          - Архитектурные улучшения и оптимизация.
-          - Если всё чисто — кратко подтверди готовность к мержу."
+          - **Критичные баги / ошибки сборки** (если есть — с указанием файла и конкретной строки/участка).
+          - **Риски и улучшения** (только по существу, без придирок к стилю, если он не ломает читаемость).
+          - **Вердикт:** «Готово к мержу» / «Требуются правки» (1–2 предложения).
+          EOF
+          )
+
+          if [ -f ".ai-review-rules.md" ] && [ -s ".ai-review-rules.md" ]; then
+            echo "Found .ai-review-rules.md, applying project-specific rules."
+            CUSTOM_RULES=$(head -c 8000 .ai-review-rules.md)
+            SYSTEM_PROMPT=$(printf "%s\n\n---\n### Специфичные правила этого репозитория (ВЫСШИЙ ПРИОРИТЕТ)\nПри конфликте с общими правилами выше строго следуй инструкциям ниже:\n\n%s" "$BASE_PROMPT" "$CUSTOM_RULES")
+          else
+            echo "No .ai-review-rules.md found, using default rules."
+            SYSTEM_PROMPT="$BASE_PROMPT"
+          fi
 
           DIFF_CONTENT=$(cat pr_trimmed.diff)
 
+          USER_PROMPT=$(printf "PR Title: %s\nPR Description:\n%s\n\nПроведи ревью следующего PR diff:\n\n\`\`\`diff\n%s\n\`\`\`" \
+            "$PR_TITLE" \
+            "${PR_BODY:-<без описания>}" \
+            "$DIFF_CONTENT")
+
           jq -n \
             --arg sys "$SYSTEM_PROMPT" \
-            --arg user "Проведи ревью следующего PR diff:\n\n\`\`\`diff\n$DIFF_CONTENT\n\`\`\`" \
+            --arg user "$USER_PROMPT" \
             '{
               systemInstruction: { parts: [{ text: $sys }] },
               contents: [{ parts: [{ text: $user }] }],
@@ -70,14 +107,14 @@ jobs:
               }
             }' > payload.json
 
-          MODELS=("gemini-flash-lite-latest" "gemini-3-flash-preview" "gemini-3.8-flash" "gemini-pro-latest")
+          MODELS=("gemini-2.5-flash" "gemini-3-flash-preview" "gemini-flash-lite-latest" "gemini-pro-latest")
           REVIEW_TEXT=""
 
           for i in "${!MODELS[@]}"; do
             MODEL="${MODELS[$i]}"
             echo "Attempt $((i+1)) using model: $MODEL"
 
-            HTTP_CODE=$(curl -sS --connect-timeout 10 --max-time 25 -w "%{http_code}" -o response.json -X POST \
+            HTTP_CODE=$(curl -sS --connect-timeout 10 --max-time 30 -w "%{http_code}" -o response.json -X POST \
               "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}" \
               -H "Content-Type: application/json" \
               -d @payload.json || true)
@@ -108,11 +145,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          HEADER="### 🤖 Embedded Architecture & Code Review"
+          HEADER="### 🤖 C/C++ Architecture & Code Review"
           BODY=$(printf "%s\n\n%s" "$HEADER" "$(cat review_comment.md)")
 
           COMMENT_ID=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("### 🤖 Embedded Architecture & Code Review"))) | .id' | head -n 1)
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("### 🤖 C/C++ Architecture & Code Review"))) | .id' | head -n 1)
 
           if [ -n "$COMMENT_ID" ]; then
             gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" -f body="$BODY"
