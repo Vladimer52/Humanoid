@@ -1,0 +1,27 @@
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++17
+
+# Отступы и длина строки
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+
+# Выравнивание указателей и ссылок (int* ptr / const T& ref)
+PointerAlignment: Left
+
+# Фигурные скобки (Attach — K&R/LLVM, Allman — скобка с новой строки)
+BreakBeforeBraces: Attach
+
+# Сортировка #include (не трогает порядок системных и локальных, если нужно сохранить зависимости)
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+
+# Пустая строка в конце файла (дублирует защиту на уровне clang-format)
+InsertNewlineAtEOF: true
+
+# Пробелы и переносы в шаблонах и конструкторах
+SpaceAfterTemplateKeyword: true
+ConstructorInitializerIndentWidth: 4
+ContinuationIndentWidth: 4
