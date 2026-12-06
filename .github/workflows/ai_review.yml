@@ -1,0 +1,121 @@
+name: Embedded AI Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '**.c'
+      - '**.cc'
+      - '**.cpp'
+      - '**.h'
+      - '**.hpp'
+      - '**/CMakeLists.txt'
+      - '**/Kconfig*'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  code-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract PR diff
+        id: diff
+        run: |
+          git diff origin/${{ github.base_ref }}...HEAD \
+            --unified=5 \
+            -- '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' '*CMakeLists.txt' '*Kconfig*' > pr.diff
+
+          head -c 60000 pr.diff > pr_trimmed.diff
+
+      - name: Run Gemini Code Review
+        if: steps.diff.outcome == 'success'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ ! -s pr_trimmed.diff ]; then
+            echo "Diff is empty, skipping review."
+            exit 0
+          fi
+
+          SYSTEM_PROMPT="Ты Principal Embedded C/C++ Systems Architect. Проведи жесткое, предметное ревью git diff для проекта распознавания голоса на микроконтроллере (FreeRTOS, I2S/DMA, DSP/аудио-пайплайн).
+          Не пиши воду и похвалу. Фокусируйся строго на проблемах и рисках:
+          1. Concurrency & ISR safety: блокировки в ISR/DMA-коллбэках, гонки данных (race conditions), отсутствие volatile/атомиков/критических секций, некорректные вызовы FreeRTOS API (FromISR).
+          2. Memory & Real-time: динамическая аллокация (malloc/new) в критическом пути аудио, риск переполнения стека задач FreeRTOS, выход за границы кольцевых/DMA буферов, выравнивание памяти.
+          3. Hardware & Audio pipeline: потери сэмплов I2S, ошибки работы с периферией, тайминги, блокирующие задержки (vTaskDelay) там, где нужны нотификации или очереди.
+          4. Architecture & Maintainability: связность HAL и логики распознавания, обработка кодов возврата, краевые случаи.
+          Формат ответа (Markdown):
+          - Критичные баги / риски (если есть — с указанием файла и конкретной строки/участка кода).
+          - Архитектурные улучшения и оптимизация.
+          - Если всё чисто — кратко подтверди готовность к мержу."
+
+          DIFF_CONTENT=$(cat pr_trimmed.diff)
+
+          jq -n \
+            --arg sys "$SYSTEM_PROMPT" \
+            --arg user "Проведи ревью следующего PR diff:\n\n\`\`\`diff\n$DIFF_CONTENT\n\`\`\`" \
+            '{
+              systemInstruction: { parts: [{ text: $sys }] },
+              contents: [{ parts: [{ text: $user }] }],
+              generationConfig: {
+                temperature: 0.2
+              }
+            }' > payload.json
+
+          MODELS=("gemini-flash-lite-latest" "gemini-3-flash-preview" "gemini-3.8-flash" "gemini-pro-latest")
+          REVIEW_TEXT=""
+
+          for i in "${!MODELS[@]}"; do
+            MODEL="${MODELS[$i]}"
+            echo "Attempt $((i+1)) using model: $MODEL"
+
+            HTTP_CODE=$(curl -sS --connect-timeout 10 --max-time 25 -w "%{http_code}" -o response.json -X POST \
+              "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}" \
+              -H "Content-Type: application/json" \
+              -d @payload.json || true)
+            HTTP_CODE=${HTTP_CODE:-000}
+
+            REVIEW_TEXT=$(jq -r '.candidates[0].content.parts[0].text // empty' response.json 2>/dev/null || true)
+
+            if [ "$HTTP_CODE" -eq 200 ] && [ -n "$REVIEW_TEXT" ]; then
+              echo "Success with model: $MODEL"
+              break
+            fi
+
+            echo "HTTP $HTTP_CODE from $MODEL, switching to next model in 3s..."
+            sleep 3
+          done
+
+          if [ -z "$REVIEW_TEXT" ]; then
+            echo "API Error after all attempts:"
+            cat response.json || true
+            exit 1
+          fi
+
+          echo "$REVIEW_TEXT" > review_comment.md
+
+      - name: Post or update PR comment
+        if: hashFiles('review_comment.md') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          HEADER="### 🤖 Embedded Architecture & Code Review"
+          BODY=$(printf "%s\n\n%s" "$HEADER" "$(cat review_comment.md)")
+
+          COMMENT_ID=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("### 🤖 Embedded Architecture & Code Review"))) | .id' | head -n 1)
+
+          if [ -n "$COMMENT_ID" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" -f body="$BODY"
+          else
+            gh pr comment "$PR_NUMBER" --body "$BODY"
+          fi
