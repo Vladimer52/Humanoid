@@ -15,6 +15,7 @@ struct LogEntry {
     int64_t timestamp_us{0};
     sys::log::Level level{sys::log::Level::kInfo};
     sys::Domain domain{sys::Domain::kNone};
+    bool is_isr_raw{false}; // true: text_ptr is a static string, formatted in Flush()
     uint8_t core_id{0};
     uint32_t line{0};
     char text[128]{0};
@@ -37,29 +38,15 @@ namespace {
 // scope.
 class SpinLockGuard {
   public:
-    explicit SpinLockGuard(portMUX_TYPE& mux) noexcept : mux_(mux) {
-        if (xPortInIsrContext()) {
-            portENTER_CRITICAL_ISR(&mux_);
-            is_isr = true;
-        } else {
-            portENTER_CRITICAL(&mux_);
-        }
-    }
+    explicit SpinLockGuard(portMUX_TYPE& mux) noexcept : mux_(mux) { portENTER_CRITICAL(&mux_); }
 
-    ~SpinLockGuard() noexcept {
-        if (is_isr) {
-            portEXIT_CRITICAL_ISR(&mux_);
-        } else {
-            portEXIT_CRITICAL(&mux_);
-        }
-    }
+    ~SpinLockGuard() noexcept { portEXIT_CRITICAL(&mux_); }
 
     SpinLockGuard(const SpinLockGuard&) = delete;
     SpinLockGuard& operator=(const SpinLockGuard&) = delete;
 
   private:
     portMUX_TYPE& mux_;
-    bool is_isr{false};
 };
 } // namespace
 /*
@@ -80,7 +67,7 @@ uint32_t sys::log::GetDroppedCount() noexcept {
 
 void sys::log::LogWrite(sys::log::Level level, Domain domain, uint32_t line, const char* fmt,
                         ...) noexcept {
-    if (level < sys::log::GetLevel()) {
+    if (xPortInIsrContext() || level < sys::log::GetLevel() || fmt == nullptr) {
         return;
     }
 
@@ -113,7 +100,7 @@ size_t sys::log::Flush() noexcept {
         return 0;
 
     size_t flushed_count = 0;
-    char out_line[176];
+    char out_line[256];
 
     while (true) {
         LogEntry item;

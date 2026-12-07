@@ -61,7 +61,7 @@ uint32_t GetDroppedCount() noexcept;
 #define LOG_INFO(domain, fmt, ...)                                                                 \
     ::sys::log::LogWrite(::sys::log::Level::kInfo, domain, __LINE__, fmt, ##__VA_ARGS__)
 #define LOG_WARN(domain, fmt, ...)                                                                 \
-    ::sys::log::LogWrite(::sys::log::Level::kWarn, domain, __LINE__, fmt, ##__VA_ARGS__)
+    ::sys::log::LogWrite(::sys::log::Level::kWarning, domain, __LINE__, fmt, ##__VA_ARGS__)
 #define LOG_ERROR(domain, fmt, ...)                                                                \
     ::sys::log::LogWrite(::sys::log::Level::kError, domain, __LINE__, fmt, ##__VA_ARGS__)
 #define LOG_ERR_OBJ(err, msg) ::sys::log::LogError(::sys::log::Level::kError, err, __LINE__, msg)
