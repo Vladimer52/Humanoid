@@ -1,5 +1,5 @@
 idf_component_register(
     SRCS "main.cpp"
     INCLUDE_DIRS "."
-    REQUIRES bsp_esp32s3
+    REQUIRES bsp_esp32s3 freertos
 )

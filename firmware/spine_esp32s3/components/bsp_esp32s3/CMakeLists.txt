@@ -1,4 +1,5 @@
 idf_component_register(
     INCLUDE_DIRS "include"
-    REQUIRES driver
+    SRCS "src/stdOutSink.cpp"
+    REQUIRES driver common freertos
 )
