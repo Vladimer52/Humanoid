@@ -70,9 +70,8 @@ struct [[nodiscard]] Error {
     static constexpr Error Make(Domain domain, Severity severity, ErrorCode code) noexcept {
         return Error{domain, severity, code};
     }
-
-    template <typename T> using Result = std::expected<T, Error>;
-    using Status = std::expected<void, Error>;
 };
+template <typename T> using Result = std::expected<T, Error>;
+using Status = std::expected<void, Error>;
 
 } // namespace sys
