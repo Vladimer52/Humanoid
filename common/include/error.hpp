@@ -76,10 +76,15 @@ struct [[nodiscard]] Error {
 
     // unpacking 32-bit raw error from C HAL
     static constexpr Error FromRaw(sys_err_raw_t raw) noexcept {
+        const auto raw_dom = static_cast<sys_domain_t>((raw >> 24) & 0xFFU);
+        const auto raw_sev = static_cast<sys_severity_t>((raw >> 16) & 0xFFU);
+        const auto raw_err = static_cast<sys_error_code_t>(raw & 0xFFFFU);
+
         return Error{
-            static_cast<Domain>((raw >> 24) & 0xFFU),
-            static_cast<Severity>((raw >> 16) & 0xFFU),
-            static_cast<ErrorCode>(raw & 0xFFFFU),
+            raw_dom <= SYS_DOMAIN_SPI_BUS ? static_cast<Domain>(raw_dom) : Domain::kNone,
+            raw_sev <= SYS_SEVERITY_FATAL ? static_cast<Severity>(raw_sev) : Severity::kFatal,
+            raw_err <= SYS_ERR_ESTOP_TRIGGERED ? static_cast<ErrorCode>(raw_err)
+                                               : ErrorCode::kHwFault,
         };
     }
 };
