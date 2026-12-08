@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "error_codes.h"
 #include <cstdint>
 #include <expected>
 
@@ -18,40 +19,42 @@ namespace sys {
     } while (0)
 
 enum class Domain : uint8_t {
-    kNone = 0,
-    kSystem,
-    kProto,
-    kUsbCdc,
-    kUartBus,
-    kServo,
-    kImu,
-    kFsr,
-    kMotion,
-    kSafety,
+    kNone = SYS_DOMAIN_NONE,
+    kSystem = SYS_DOMAIN_SYSTEM,
+    kProto = SYS_DOMAIN_PROTO,
+    kUsbCdc = SYS_DOMAIN_USB_CDC,
+    kUartBus = SYS_DOMAIN_UART_BUS,
+    kServo = SYS_DOMAIN_SERVO,
+    kImu = SYS_DOMAIN_IMU,
+    kFsr = SYS_DOMAIN_FSR,
+    kMotion = SYS_DOMAIN_MOTION,
+    kSafety = SYS_DOMAIN_SAFETY,
+    kSpiBus = SYS_DOMAIN_SPI_BUS,
 };
 
 enum class Severity : uint8_t {
-    kRecoverable = 0, // A single failure can be repeated / ignored (e.g., 1 corrupted CRC)
-    kDegraded = 1,    // Requires a transition to MODE_DAMPING
-    kFatal = 2,       // Immediate MODE_ESTOP
+    kRecoverable = SYS_SEVERITY_RECOVERABLE, // A single failure can be repeated / ignored
+    kDegraded = SYS_SEVERITY_DEGRADED,       // Requires a transition to MODE_DAMPING
+    kFatal = SYS_SEVERITY_FATAL,             // Immediate MODE_ESTOP
+    kInfo = SYS_SEVERITY_INFO,
 };
 
 enum class ErrorCode : uint16_t {
-    kOk = 0,
-    kInvalidArgument,
-    kNotInitialized,
-    kBusy,
-    kTimeout,
-    kBufferOverflow,
-    kCrcMismatch,
-    kFramingError,
-    kSeqGap,
-    kHwFault,
-    kBusCollision,
-    kOutOfRange,
-    kOverTemperature,
-    kOverCurrent,
-    kEStopTriggered,
+    kOk = SYS_ERR_OK,
+    kInvalidArgument = SYS_ERR_INVALID_ARG,
+    kNotInitialized = SYS_ERR_NOT_INITIALIZED,
+    kBusy = SYS_ERR_BUSY,
+    kTimeout = SYS_ERR_TIMEOUT,
+    kBufferOverflow = SYS_ERR_BUFFER_OVERFLOW,
+    kCrcMismatch = SYS_ERR_CRC_MISMATCH,
+    kFramingError = SYS_ERR_FRAMING_ERROR,
+    kSeqGap = SYS_ERR_SEQ_GAP,
+    kHwFault = SYS_ERR_HW_FAULT,
+    kBusCollision = SYS_ERR_BUS_COLLISION,
+    kOutOfRange = SYS_ERR_OUT_OF_RANGE,
+    kOverTemperature = SYS_ERR_OVER_TEMPERATURE,
+    kOverCurrent = SYS_ERR_OVER_CURRENT,
+    kEStopTriggered = SYS_ERR_E_STOP_TRIGGERED,
 };
 
 struct [[nodiscard]] Error {
@@ -71,8 +74,17 @@ struct [[nodiscard]] Error {
         return Error{domain, severity, code};
     }
 
-    template <typename T> using Result = std::expected<T, Error>;
-    using Status = std::expected<void, Error>;
+    // unpacking 32-bit raw error from C HAL
+    static constexpr Error FromRaw(sys_err_raw_t raw) noexcept {
+        return Error{
+            static_cast<Domain>((raw >> 24) & 0xFFU),
+            static_cast<Severity>((raw >> 16) & 0xFFU),
+            static_cast<ErrorCode>(raw & 0xFFFFU),
+        };
+    }
 };
+
+template <typename T> using Result = std::expected<T, Error>;
+using Status = std::expected<void, Error>;
 
 } // namespace sys
